@@ -11,10 +11,11 @@ public sealed class ConsultaGestaoOrdemServicoRepository(OficinaDbContext db)
         int pagina, int tamanhoPagina, CancellationToken cancelamento)
     {
         var consulta = db.OrdensServico.AsNoTracking()
-            .Where(ordem => ordem.Status == StatusOrdemServico.EmExecucao ||
+            .Where(ordem => ordem.EncerradaPorRejeicaoEmUtc == null &&
+                (ordem.Status == StatusOrdemServico.EmExecucao ||
                 ordem.Status == StatusOrdemServico.AguardandoAprovacao ||
                 ordem.Status == StatusOrdemServico.EmDiagnostico ||
-                ordem.Status == StatusOrdemServico.Recebida);
+                ordem.Status == StatusOrdemServico.Recebida));
         if (status is not null) consulta = consulta.Where(ordem => ordem.Status == status);
 
         var total = await consulta.CountAsync(cancelamento);

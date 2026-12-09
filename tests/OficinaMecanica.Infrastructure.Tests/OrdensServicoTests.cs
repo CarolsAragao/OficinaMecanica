@@ -407,6 +407,13 @@ public sealed class OrdensServicoTests
         Assert.Equal("Cliente desistiu", encerrada.MotivoEncerramento);
         Assert.Contains(encerrada.Historico, marco => marco.Descricao == "Orçamento rejeitado");
         Assert.Contains(encerrada.Historico, marco => marco.Descricao == "OS encerrada por rejeição");
+        using (var administrador = fabrica.CreateClient())
+        {
+            await AutenticarAsync(administrador, "admin@decisoes.test", "AdminDeTeste123!");
+            var fila = (await administrador.GetFromJsonAsync<PaginaOrdensServicoResponse>(
+                "/api/administracao/ordens-servico?tamanhoPagina=100"))!;
+            Assert.DoesNotContain(fila.Ordens, ordem => ordem.Numero == numeros[1]);
+        }
         using (var escopo = fabrica.Services.CreateScope())
         {
             var db = escopo.ServiceProvider.GetRequiredService<OficinaDbContext>();

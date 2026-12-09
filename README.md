@@ -4,6 +4,18 @@ Este diretório é a raiz do **repositório do back-end** da oficina mecânica. 
 
 **Grupo:** Torque & Domínio — Tech Challenge. A [documentação DDD](docs/index.html) e o [relatório de vulnerabilidades](docs/relatorio-vulnerabilidades.md) compõem a entrega da Fase 1.
 
+## Objetivos da Fase 2
+
+Esta fase evolui a solução da oficina da Fase 1 para um back-end executável e verificável. Os objetivos implementados neste repositório são:
+
+1. Organizar as regras de negócio em `Domain` e `Application`, com HTTP e persistência nas camadas externas, e cobrir o fluxo com testes automatizados.
+2. Disponibilizar APIs para cadastros, estoque e ordens de serviço, incluindo diagnóstico, orçamento, decisão do cliente, execução, entrega, histórico, fila operacional e indicador de tempo médio.
+3. Integrar a decisão do orçamento ao formulário n8n e avisar o cliente por e-mail a cada mudança dos seis status oficiais. O envio usa uma fila persistida no SQL Server; o Mailpit captura os e-mails no laboratório local.
+4. Provisionar um laboratório Kubernetes com Terraform e kind: SQL Server com volume persistente, Job de migrations, API com Services e HPA alimentado pelo Metrics Server.
+5. Executar build, testes, construção da imagem e deploy de demonstração em um cluster kind temporário pelo GitHub Actions, com conferência da saúde da API e do banco.
+
+O Docker Compose executa API e SQL Server no computador; os arquivos opcionais adicionam n8n e Mailpit. O cluster kind é outro ambiente, criado para o laboratório de Kubernetes. Os manifestos atuais desse cluster implantam **API e SQL Server**; n8n e SMTP/Mailpit são demonstrados pelo Compose local. A esteira cria e descarta seu próprio cluster no runner, portanto não publica uma API permanente.
+
 ## Estrutura
 
 - `OficinaMecanica.slnx`: solução .NET 10.
@@ -60,6 +72,43 @@ Os manifestos em [`k8s`](k8s) descrevem os recursos Kubernetes da aplicação:
 | `06-deployment-api.yaml` | Deployment | Mantém os Pods da API em execução. |
 | `07-service-api.yaml` | Service | Dá à API um endereço estável dentro do cluster. |
 | `08-hpa-api.yaml` | HorizontalPodAutoscaler | Ajusta a quantidade de Pods da API conforme o uso de recursos. |
+
+### Infraestrutura e fluxo de deploy da Fase 2
+
+```mermaid
+flowchart TB
+    PUSH["Push na main ou execução manual"] --> TESTES["GitHub Actions: restore, build e testes"]
+    TESTES --> CRIAR["Terraform cria cluster kind no runner"]
+    CRIAR --> IMAGEM["docker build: oficina-api:local"]
+    IMAGEM --> CARGA["kind load docker-image"]
+    CARGA --> KSEC
+    GHSEC["GitHub Actions Secrets"] --> KSEC["Secrets criados no Kubernetes"]
+    KSEC --> APLICAR["Terraform aplica banco, Job, API e HPA"]
+    APLICAR --> INSTALAR["kubectl instala Metrics Server"]
+
+    subgraph CLUSTER["Cluster kind oficina-tf"]
+        CONFIG["ConfigMap oficina-config"] --> API["Deployment oficina-api"]
+        SQL["Deployment sqlserver"]
+        JOB["Job oficina-migracao"]
+        JOB --> SQLS["Service sqlserver"] --> SQL
+        SQL --> PVC["PVC sqlserver-dados"]
+        APIS["Service oficina-api"] --> API
+        API --> SQLS
+        METRICAS["Metrics Server"] --> HPA["HPA: CPU e memória, 1 a 3 Pods"] --> API
+    end
+
+    APLICAR --> SQL
+    APLICAR --> JOB
+    APLICAR --> API
+    APLICAR --> HPA
+    INSTALAR --> METRICAS
+    KSEC --> API
+    KSEC --> SQL
+    KSEC --> JOB
+    ACESSO["kubectl port-forward"] --> APIS
+```
+
+O Terraform usa `local-exec` para criar o kind e aplicar os manifestos; ele não usa provedor de nuvem. O Job prepara o esquema **antes** de subir a API. A imagem é carregada diretamente no nó kind. No laboratório local, `kubectl port-forward` permite consultar a API; a esteira testa `/api/saude` e `/api/saude/banco` e depois descarta o runner. Os quatro Secrets são criados a partir de valores externos ao Git. O Metrics Server é instalado após o `terraform apply` para fornecer as métricas usadas pelo HPA.
 
 O arquivo [`infra/main.tf`](infra/main.tf) usa Terraform e comandos locais para criar o cluster kind `oficina-tf` e aplicar os manifestos com o contexto `kind-oficina-tf`. Esse laboratório exige Docker, kind, kubectl, Terraform, a imagem local `oficina-api:local` carregada no nó e os Secrets necessários criados no cluster. Os Secrets são preparados fora do Terraform e não devem conter valores reais no Git.
 
@@ -165,7 +214,7 @@ Em outro terminal, consulte `http://localhost:5080/api/saude`, `http://localhost
 
 Se uma etapa falhar, consulte `kubectl --context kind-oficina-tf get pods`, `kubectl --context kind-oficina-tf describe pod NOME_DO_POD` e `kubectl --context kind-oficina-tf logs job/oficina-migracao`; corrija a causa antes de repetir `terraform apply`. Um Job concluído com nome fixo não executa migrations novas só porque o manifesto foi reaplicado. Preserve `infra/terraform.tfstate`: sem esse estado, Terraform perde a referência aos recursos locais que criou. Para descartar o laboratório de propósito, use `terraform destroy` dentro de `infra`; isso remove o cluster kind e **os dados do PVC do SQL Server**. Faça backup dos dados antes, se necessário.
 
-O workflow [`ci.yml`](.github/workflows/ci.yml) compila e testa a solução em pushes para `main` e pull requests com destino à `main`. Depois dos testes, somente em `main` ou por execução manual, um segundo job cria um cluster kind **temporário no runner do GitHub**, constrói e carrega `oficina-api:local`, cria os Secrets, aplica o Terraform, instala o Metrics Server e consulta os endpoints de saúde. Esse job comprova o deploy no ambiente da execução; ele **não implanta no kind do seu computador** e o cluster é descartado quando o runner termina. O workflow ainda precisa de uma execução verde no GitHub para comprovar o resultado remoto.
+O workflow [`ci.yml`](.github/workflows/ci.yml) compila e testa a solução em pushes para `main` e pull requests com destino à `main`. Depois dos testes, somente em `main` ou por execução manual, um segundo job cria um cluster kind **temporário no runner do GitHub**, constrói e carrega `oficina-api:local`, cria os Secrets, aplica o Terraform, instala o Metrics Server e consulta os endpoints de saúde. Esse job comprova o deploy no ambiente da execução; ele **não implanta no kind do seu computador** e o cluster é descartado quando o runner termina. Confira em Actions se a execução do commit entregue está verde; uma execução anterior não comprova mudanças posteriores.
 
 Para habilitar o job, um administrador do repositório deve cadastrar em **Settings → Secrets and variables → Actions → Repository secrets** os nomes `MSSQL_SA_PASSWORD`, `JWT_SIGNING_KEY`, `BOOTSTRAP_ADMIN_EMAIL` e `BOOTSTRAP_ADMIN_PASSWORD`. Use valores próprios do laboratório; não copie `.env` para o Git. Os Secrets são usados somente pelo job de deploy, que não roda em pull requests. Depois do push do workflow, confira **Actions → CI/CD - laboratório kind** e abra os logs de cada etapa. A opção `--kubelet-insecure-tls` no Metrics Server serve apenas para esse cluster de teste.
 
@@ -507,8 +556,8 @@ O Administrador usa JWT nas consultas `GET /api/administracao/ordens-servico`,
 (padrão 20, máximo 100). O total e as páginas consideram a fila operacional na ordem
 `EmExecucao`, `AguardandoAprovacao`, `EmDiagnostico` e `Recebida`. Dentro de cada
 status, as mais antigas vêm primeiro, com desempate pelo número da OS.
-OS `Finalizada` e `Entregue` ficam no histórico acessível pelo detalhe.
-Filtrar a fila por um desses dois status retorna uma página vazia.
+OS `Finalizada`, `Entregue` e encerradas por recusa ficam fora da fila operacional, mas seguem acessíveis pelo detalhe. A recusa mantém o status `AguardandoAprovacao` no histórico e registra o encerramento em campo próprio.
+Filtrar a fila por `Finalizada` ou `Entregue` retorna uma página vazia; o filtro `AguardandoAprovacao` também exclui as recusadas.
 Sem token a API responde `401`; um papel diferente de Administrador recebe `403`.
 
 O indicador agrupa as durações por serviço do catálogo e informa a média geral,
@@ -520,6 +569,12 @@ serviço estiver concluído, `quantidadeTotalConcluida` é zero,
 essa definição, a unidade e o campo `incluiPausasEImpedimentos`.
 
 ## Consultar a API
+
+### Collection completa da API
+
+O [contrato OpenAPI completo da Fase 2](docs/openapi-fase-2.json) é versionado no repositório e pode ser importado em **Postman → Import → File** ou em outra ferramenta compatível com OpenAPI 3.1. Esta exportação contém **42 caminhos e 56 operações**, incluindo autenticação, cadastros, estoque, ordens de serviço, decisão do cliente, gestão e saúde. O servidor do arquivo usa caminho relativo `/`; após importar, configure a URL base do ambiente, por exemplo `http://localhost:5080` para o Compose padrão ou a porta encaminhada do cluster.
+
+Para navegar e executar requisições no computador, inicie a API e abra [Swagger local](http://localhost:5080/swagger). Endpoints internos exigem JWT e alguns exigem os papéis Administrador, Atendente, Mecânico ou Estoquista; a rota de decisão do cliente é pública, mas exige CPF/CNPJ e código individual da OS. A exportação não contém credenciais. Se endpoints ou contratos mudarem, gere novamente `docs/openapi-fase-2.json` a partir de `/openapi/v1.json` da API atual e mantenha `servers[0].url` como `/`.
 
 
 No PowerShell, dentro da raiz do repositório:
